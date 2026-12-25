@@ -15,10 +15,11 @@ d = u2.connect()
 
 
 def save(name):
-    im = d.screenshot()
-    im.save("out/%s.png" % name)
-    print("SHOT", name, flush=True)
-    return im
+    try:
+        d.screenshot().save("out/%s.png" % name)
+        print("SHOT", name, flush=True)
+    except Exception as e:
+        print("SHOT_FAIL", name, repr(e)[:200], flush=True)
 
 
 def texts():
@@ -27,7 +28,7 @@ def texts():
         open("out/hier_%s.xml" % int(time.time()), "w").write(h)
         return [t for t in re.findall(r'text="([^"]*)"', h) if t.strip()]
     except Exception as e:
-        return ["ERR " + str(e)]
+        return ["ERR " + repr(e)[:120]]
 
 
 def pages_count():
@@ -39,16 +40,12 @@ def pages_count():
 
 
 def shown_page():
-    """Page number the app's top bar is showing, as an int, or None."""
     nums = []
     for t in texts():
         s = t.translate(AR2EN).strip()
         if re.fullmatch(r"\d{1,3}", s):
             nums.append(int(s))
-    if not nums:
-        return None
-    # the top bar page number is the smallest of the header numbers on screen
-    return min(nums)
+    return min(nums) if nums else None
 
 
 def click_text(t):
@@ -68,12 +65,10 @@ def open_index():
 
 
 def goto(target):
-    """Jump to a page through the index and PROVE the app landed on it."""
     if not open_index():
         raise AssertionError("index tab not found")
     want = str(target).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
-    row = d(text="صفحة " + want)
-    if not row.exists(timeout=3):
+    if not d(text="صفحة " + want).exists(timeout=3):
         for _ in range(12):
             try:
                 d(scrollable=True).scroll.to(text="صفحة " + want)
@@ -93,34 +88,46 @@ def goto(target):
 
 
 print("SDK", sh("adb shell getprop ro.build.version.sdk").strip(), flush=True)
+print("AIRPLANE", sh("adb shell settings get global airplane_mode_on").strip(), flush=True)
 sh("adb root")
 time.sleep(4)
 sh("adb wait-for-device")
+time.sleep(2)
+d = u2.connect()  # reconnect after adb root restarts adbd
 print("PAGES at start", pages_count(), flush=True)
+print("APPDIR", sh("adb shell ls /data/data/%s 2>&1 | tr '\\n' ' '" % PKG).strip()[:300], flush=True)
 
 sh("adb logcat -c")
 sh("adb shell monkey -p %s -c android.intent.category.LAUNCHER 1" % PKG)
 time.sleep(12)
 save("00_launch")
-print("TEXTS launch", json.dumps(texts()[:40], ensure_ascii=False), flush=True)
+print("TEXTS launch", json.dumps(texts()[:30], ensure_ascii=False), flush=True)
 
 done = False
-for i in range(70):
-    time.sleep(30)
+for i in range(20):
     n = pages_count()
     print("PROGRESS", i, "pages", n, flush=True)
-    if i % 4 == 0:
-        save("01_progress_%02d" % i)
     if n >= 604:
         done = True
         break
+    if i == 6 and n <= 0:
+        print("RESTART app once (no pages after 3 min)", flush=True)
+        sh("adb shell am force-stop %s" % PKG)
+        time.sleep(3)
+        sh("adb shell monkey -p %s -c android.intent.category.LAUNCHER 1" % PKG)
+    if i % 3 == 0:
+        save("01_progress_%02d" % i)
+        print("TEXTS p%d" % i, json.dumps(texts()[:20], ensure_ascii=False), flush=True)
+    time.sleep(30)
+
 print("DONE_DOWNLOAD", done, "pages", pages_count(), flush=True)
+sh("adb logcat -d > out/logcat_full.txt")
+sh("adb logcat -d | grep -iE 'github|drive|usercontent|PagePack|FATAL|AndroidRuntime' > out/logcat_filtered.txt")
 if not done:
     raise SystemExit("pack did not finish downloading")
 
 time.sleep(8)
 save("10_page_after_download")
-print("TEXTS after", json.dumps(texts()[:40], ensure_ascii=False), flush=True)
 print("PAGE shown at start", shown_page(), flush=True)
 
 failures = []
@@ -134,7 +141,6 @@ for p in [2, 3, 100, 604]:
         save("29_goto_failed_%03d" % p)
         print("GOTO_FAIL", p, repr(e)[:200], flush=True)
 
-# swipe: one swipe must move exactly one page, and back must return
 try:
     before = shown_page()
     w, h = d.window_size()
@@ -156,8 +162,6 @@ try:
 except Exception as e:
     failures.append(("swipe", repr(e)[:200]))
 
-sh("adb logcat -d > out/logcat_full.txt")
-sh("adb logcat -d | grep -iE 'github|drive|usercontent|PagePack|FATAL|AndroidRuntime' > out/logcat_filtered.txt")
 sh("adb shell dumpsys meminfo %s > out/meminfo.txt" % PKG)
 print("FAILURES", json.dumps(failures, ensure_ascii=False), flush=True)
 print("ALLDONE", flush=True)
