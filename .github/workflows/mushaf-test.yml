@@ -1,0 +1,58 @@
+name: mushaf-test
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: 'Direct APK URL'
+        required: true
+      apk_sha:
+        description: 'Expected SHA-256 of the APK'
+        required: true
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Fetch APK and verify
+        env:
+          APK_URL: ${{ github.event.inputs.apk_url }}
+          APK_SHA: ${{ github.event.inputs.apk_sha }}
+        run: |
+          curl -fL --retry 3 -o app.apk "$APK_URL"
+          ls -l app.apk
+          echo "$APK_SHA  app.apk" | sha256sum -c -
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Deps
+        run: |
+          python3 -m pip install pillow uiautomator2 numpy
+          D=$(python3 -c "import uiautomator2,os;print(os.path.dirname(uiautomator2.__file__))")
+          curl -fL -o "$D/assets/u2.apk" https://github.com/openatx/uiautomator2/releases/download/u2-0.5.3/u2.apk
+      - name: Emulator run
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          disk-size: 6144M
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            mkdir -p out
+            adb install -r app.apk
+            python3 test.py 2>&1 | tee out/driver.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mushaf-test-2.7.0
+          path: out
