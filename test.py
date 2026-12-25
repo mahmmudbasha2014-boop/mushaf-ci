@@ -1,10 +1,11 @@
 import os, re, subprocess, time, json
-from PIL import Image
 import uiautomator2 as u2
 
 PKG = "com.instinct.mushaf"
 os.makedirs("out", exist_ok=True)
 AR2EN = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+EN2AR = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+NODE = re.compile(r'<node[^>]*text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
 
 
 def sh(c):
@@ -12,6 +13,40 @@ def sh(c):
 
 
 d = u2.connect()
+W, H = d.window_size()
+
+
+def nodes():
+    try:
+        h = d.dump_hierarchy()
+        open("out/hier_%s.xml" % int(time.time()), "w").write(h)
+        return [(t.strip(), int(x1), int(y1), int(x2), int(y2)) for t, x1, y1, x2, y2 in NODE.findall(h) if t.strip()]
+    except Exception as e:
+        print("HIER_FAIL", repr(e)[:150], flush=True)
+        return []
+
+
+def texts():
+    return [n[0] for n in nodes()]
+
+
+def header():
+    """(page_number, surah_name, juz_name) from the app's top bar."""
+    ns = nodes()
+    page = None
+    surah = None
+    juz = None
+    for t, x1, y1, x2, y2 in ns:
+        if not (100 < y1 < 420):
+            continue
+        s = t.translate(AR2EN).strip()
+        if re.fullmatch(r"\d{1,3}", s):
+            page = int(s)
+        elif "سورة" in t:
+            surah = t
+        elif "الجزء" in t:
+            juz = t
+    return page, surah, juz
 
 
 def save(name):
@@ -19,16 +54,28 @@ def save(name):
         d.screenshot().save("out/%s.png" % name)
         print("SHOT", name, flush=True)
     except Exception as e:
-        print("SHOT_FAIL", name, repr(e)[:200], flush=True)
+        print("SHOT_FAIL", name, repr(e)[:150], flush=True)
 
 
-def texts():
-    try:
-        h = d.dump_hierarchy()
-        open("out/hier_%s.xml" % int(time.time()), "w").write(h)
-        return [t for t in re.findall(r'text="([^"]*)"', h) if t.strip()]
-    except Exception as e:
-        return ["ERR " + repr(e)[:120]]
+def tap_node(n):
+    t, x1, y1, x2, y2 = n
+    d.click((x1 + x2) // 2, (y1 + y2) // 2)
+    time.sleep(1)
+
+
+def click_text(exact=None, contains=None, area=None):
+    """Click a visible node by text; area='content' restricts to below the header."""
+    for n in nodes():
+        t = n[0]
+        if area == "content" and not (420 < n[2] < 1900):
+            continue
+        if exact is not None and t.translate(AR2EN).strip() == exact.translate(AR2EN).strip():
+            tap_node(n)
+            return True
+        if contains is not None and contains in t:
+            tap_node(n)
+            return True
+    return False
 
 
 def pages_count():
@@ -39,69 +86,49 @@ def pages_count():
         return -1
 
 
-def shown_page():
-    nums = []
-    for t in texts():
-        s = t.translate(AR2EN).strip()
-        if re.fullmatch(r"\d{1,3}", s):
-            nums.append(int(s))
-    return min(nums) if nums else None
+def open_grid():
+    return click_text(exact="الصفحات")
 
 
-def click_text(t):
-    el = d(text=t)
-    if not el.exists(timeout=3):
-        return False
-    el.click()
-    return True
+def open_juz():
+    return click_text(exact="الأجزاء")
 
 
-def open_index():
-    for label in ["الفهرس", "فهرس", "السور"]:
-        if click_text(label):
-            time.sleep(3)
-            return True
-    return False
+def swipe_next():
+    d.swipe(int(0.2 * W), int(0.5 * H), int(0.8 * W), int(0.5 * H), 0.2)
+    time.sleep(2)
 
 
-def goto(target):
-    if not open_index():
-        raise AssertionError("index tab not found")
-    want = str(target).translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
-    if not d(text="صفحة " + want).exists(timeout=3):
-        for _ in range(12):
-            try:
-                d(scrollable=True).scroll.to(text="صفحة " + want)
-            except Exception:
-                pass
-            if d(text="صفحة " + want).exists(timeout=1):
-                break
-    row = d(text="صفحة " + want)
-    if not row.exists(timeout=2):
-        raise AssertionError("index row for page %d not found" % target)
-    row.click()
-    time.sleep(4)
-    got = shown_page()
-    if got != target:
-        raise AssertionError("asked for page %d, app shows %s" % (target, got))
-    return got
+def swipe_prev():
+    d.swipe(int(0.8 * W), int(0.5 * H), int(0.2 * W), int(0.5 * H), 0.2)
+    time.sleep(2)
+
+
+failures = []
+
+
+def check(label, cond, detail):
+    if cond:
+        print("OK", label, detail, flush=True)
+    else:
+        failures.append((label, detail))
+        print("FAIL", label, detail, flush=True)
 
 
 print("SDK", sh("adb shell getprop ro.build.version.sdk").strip(), flush=True)
-print("AIRPLANE", sh("adb shell settings get global airplane_mode_on").strip(), flush=True)
 sh("adb root")
 time.sleep(4)
 sh("adb wait-for-device")
 time.sleep(2)
-d = u2.connect()  # reconnect after adb root restarts adbd
-print("PAGES at start", pages_count(), flush=True)
-print("APPDIR", sh("adb shell ls /data/data/%s 2>&1 | tr '\\n' ' '" % PKG).strip()[:300], flush=True)
+d = u2.connect()
+W, H = d.window_size()
+print("WINDOW", W, H, "PAGES at start", pages_count(), flush=True)
 
 sh("adb logcat -c")
 sh("adb shell monkey -p %s -c android.intent.category.LAUNCHER 1" % PKG)
 time.sleep(12)
 save("00_launch")
-print("TEXTS launch", json.dumps(texts()[:30], ensure_ascii=False), flush=True)
+print("TEXTS launch", json.dumps(texts()[:25], ensure_ascii=False), flush=True)
 
 done = False
 for i in range(20):
@@ -111,56 +138,80 @@ for i in range(20):
         done = True
         break
     if i == 6 and n <= 0:
-        print("RESTART app once (no pages after 3 min)", flush=True)
+        print("RESTART app once", flush=True)
         sh("adb shell am force-stop %s" % PKG)
         time.sleep(3)
         sh("adb shell monkey -p %s -c android.intent.category.LAUNCHER 1" % PKG)
     if i % 3 == 0:
         save("01_progress_%02d" % i)
-        print("TEXTS p%d" % i, json.dumps(texts()[:20], ensure_ascii=False), flush=True)
     time.sleep(30)
 
 print("DONE_DOWNLOAD", done, "pages", pages_count(), flush=True)
 sh("adb logcat -d > out/logcat_full.txt")
 sh("adb logcat -d | grep -iE 'github|drive|usercontent|PagePack|FATAL|AndroidRuntime' > out/logcat_filtered.txt")
 if not done:
-    raise SystemExit("pack did not finish downloading")
+    print("FAILURES", json.dumps([["download", "pack incomplete"]], ensure_ascii=False), flush=True)
+    raise SystemExit(1)
 
-time.sleep(8)
-save("10_page_after_download")
-print("PAGE shown at start", shown_page(), flush=True)
+time.sleep(6)
+save("10_page_001")
+p, s, j = header()
+print("HEADER", p, s, j, flush=True)
+check("start_page", p == 1, "page=%s surah=%s" % (p, s))
+check("start_surah", s is not None and "الفاتحة" in s.replace("ٱ", "ا"), str(s))
 
-failures = []
-for p in [2, 3, 100, 604]:
-    try:
-        got = goto(p)
-        save("20_page_%03d" % p)
-        print("GOTO_OK", p, "verified top bar =", got, flush=True)
-    except Exception as e:
-        failures.append((p, repr(e)[:200]))
-        save("29_goto_failed_%03d" % p)
-        print("GOTO_FAIL", p, repr(e)[:200], flush=True)
+# --- grid jump to page 2 and 3
+ok = open_grid()
+time.sleep(2)
+save("11_grid")
+check("grid_open", ok, "الصفحات tapped")
+click_text(exact="٢", area="content")
+time.sleep(3)
+save("20_page_002")
+p, s, j = header()
+check("goto_2", p == 2, "page=%s surah=%s" % (p, s))
+check("goto_2_surah", s is not None and "البقرة" in s.replace("َ", ""), str(s))
 
-try:
-    before = shown_page()
-    w, h = d.window_size()
-    d.swipe(int(0.2 * w), int(0.5 * h), int(0.8 * w), int(0.5 * h), 0.2)
-    time.sleep(3)
-    after = shown_page()
-    save("30_after_swipe_next")
-    d.swipe(int(0.8 * w), int(0.5 * h), int(0.2 * w), int(0.5 * h), 0.2)
-    time.sleep(3)
-    back = shown_page()
-    save("31_after_swipe_back")
-    print("SWIPE before=%s after=%s back=%s" % (before, after, back), flush=True)
-    if before is None or after is None:
-        failures.append(("swipe", "page number unreadable"))
-    elif after != before + 1:
-        failures.append(("swipe_next", "expected %d got %d" % (before + 1, after)))
-    elif back != before:
-        failures.append(("swipe_back", "expected %d got %d" % (before, back)))
-except Exception as e:
-    failures.append(("swipe", repr(e)[:200]))
+open_grid()
+time.sleep(2)
+click_text(exact="٣", area="content")
+time.sleep(3)
+save("20_page_003")
+p, s, j = header()
+check("goto_3", p == 3, "page=%s surah=%s" % (p, s))
+
+# --- swipe forward one page, then back
+swipe_next()
+save("30_swipe_next")
+p2, s2, _ = header()
+check("swipe_next", p2 == 4, "after swipe page=%s" % p2)
+swipe_prev()
+save("31_swipe_back")
+p3, _, _ = header()
+check("swipe_back", p3 == 3, "after back page=%s" % p3)
+
+# --- juz jump (juz 30 starts at page 582 in the Madina mushaf)
+ok = open_juz()
+time.sleep(2)
+save("40_juz_list")
+print("JUZ texts", json.dumps(texts()[:30], ensure_ascii=False), flush=True)
+clicked = click_text(contains="٣٠", area="content") or click_text(contains="الثلاثون", area="content")
+time.sleep(3)
+save("41_juz30")
+p, s, j = header()
+print("JUZ30 header", p, s, j, flush=True)
+check("juz30_jump", p is not None and 570 <= p <= 590, "page=%s surah=%s juz=%s" % (p, s, j))
+
+# --- walk forward to the last page, one swipe per page
+for k in range(40):
+    if p is not None and p >= 604:
+        break
+    swipe_next()
+    p, s, j = header()
+print("WALK end page", p, s, flush=True)
+save("50_last_page")
+check("last_page", p == 604, "page=%s surah=%s" % (p, s))
+check("last_surah", s is not None and "الناس" in s, str(s))
 
 sh("adb shell dumpsys meminfo %s > out/meminfo.txt" % PKG)
 print("FAILURES", json.dumps(failures, ensure_ascii=False), flush=True)
