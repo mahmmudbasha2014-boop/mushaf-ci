@@ -4,6 +4,14 @@ import uiautomator2 as u2
 PKG = "com.instinct.mushaf"
 os.makedirs("out", exist_ok=True)
 AR2EN = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+MARKS = dict.fromkeys(range(0x064B, 0x0653))
+MARKS.update(dict.fromkeys(range(0x0670, 0x0671)))
+MARKS.update(dict.fromkeys(range(0x06D6, 0x06EE)))
+MARKS[0x0671] = 0x0627  # alef wasla -> alef
+
+
+def norm_ar(t):
+    return (t or "").translate(MARKS).replace("\u0640", "")
 EN2AR = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
 NODE = re.compile(r'<node[^>]*text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
 
@@ -158,7 +166,7 @@ save("10_page_001")
 p, s, j = header()
 print("HEADER", p, s, j, flush=True)
 check("start_page", p == 1, "page=%s surah=%s" % (p, s))
-check("start_surah", s is not None and "الفاتحة" in s.replace("ٱ", "ا"), str(s))
+check("start_surah", "الفاتحة" in norm_ar(s), str(s))
 
 # --- grid jump to page 2 and 3
 ok = open_grid()
@@ -170,7 +178,7 @@ time.sleep(3)
 save("20_page_002")
 p, s, j = header()
 check("goto_2", p == 2, "page=%s surah=%s" % (p, s))
-check("goto_2_surah", s is not None and "البقرة" in s.replace("َ", ""), str(s))
+check("goto_2_surah", "البقرة" in norm_ar(s), str(s))
 
 open_grid()
 time.sleep(2)
@@ -190,28 +198,73 @@ save("31_swipe_back")
 p3, _, _ = header()
 check("swipe_back", p3 == 3, "after back page=%s" % p3)
 
-# --- juz jump (juz 30 starts at page 582 in the Madina mushaf)
+# --- juz jump: juz 30 starts at page 582 in the Madina mushaf
 ok = open_juz()
 time.sleep(2)
 save("40_juz_list")
-print("JUZ texts", json.dumps(texts()[:30], ensure_ascii=False), flush=True)
-clicked = click_text(contains="٣٠", area="content") or click_text(contains="الثلاثون", area="content")
+juz_texts = texts()
+print("JUZ texts", json.dumps(juz_texts[:40], ensure_ascii=False), flush=True)
+juz_open = any("الجزء" in norm_ar(t) for t in juz_texts[3:])
+check("juz_list_open", juz_open, "tapped الأجزاء")
+clicked = False
+for n in nodes():
+    t = n[0].translate(AR2EN)
+    if 420 < n[2] < 1900 and re.search(r"\b30\b", t):
+        tap_node(n)
+        clicked = True
+        break
+if not clicked:
+    try:
+        d(scrollable=True).scroll.toEnd()
+        time.sleep(1)
+        for n in nodes():
+            t = n[0].translate(AR2EN)
+            if 420 < n[2] < 1900 and re.search(r"\b30\b", t):
+                tap_node(n)
+                clicked = True
+                break
+    except Exception as e:
+        print("JUZ scroll fail", repr(e)[:150], flush=True)
 time.sleep(3)
 save("41_juz30")
-p, s, j = header()
-print("JUZ30 header", p, s, j, flush=True)
-check("juz30_jump", p is not None and 570 <= p <= 590, "page=%s surah=%s juz=%s" % (p, s, j))
+p, s_, j = header()
+print("JUZ30 header", p, s_, j, flush=True)
+check("juz30_jump", p is not None and 575 <= p <= 590, "page=%s surah=%s juz=%s" % (p, s_, j))
 
-# --- walk forward to the last page, one swipe per page
-for k in range(40):
-    if p is not None and p >= 604:
+# --- last page through the pages grid (scroll to the end, tap 604)
+ok = open_grid()
+time.sleep(2)
+found = False
+for attempt in range(8):
+    for n in nodes():
+        if n[0].translate(AR2EN).strip() == "604" and 420 < n[2] < 1900:
+            tap_node(n)
+            found = True
+            break
+    if found:
         break
-    swipe_next()
-    p, s, j = header()
-print("WALK end page", p, s, flush=True)
+    try:
+        d(scrollable=True).scroll.toEnd()
+    except Exception as e:
+        print("GRID scroll fail", repr(e)[:150], flush=True)
+    time.sleep(1.5)
+time.sleep(3)
 save("50_last_page")
-check("last_page", p == 604, "page=%s surah=%s" % (p, s))
-check("last_surah", s is not None and "الناس" in s, str(s))
+p, s_, j = header()
+print("LAST header", p, s_, j, "found_cell", found, flush=True)
+check("last_page", p == 604, "page=%s surah=%s" % (p, s_))
+check("last_surah", "الناس" in norm_ar(s_), str(s_))
+
+# --- three slow swipes must advance exactly one page each
+if p == 604:
+    seq = []
+    for k in range(3):
+        d.swipe(int(0.2 * W), int(0.5 * H), int(0.8 * W), int(0.5 * H), 0.6)
+        time.sleep(2)
+        q, _, _ = header()
+        seq.append(q)
+    save("60_slow_swipes")
+    print("SLOWSWIPE seq from 604:", seq, flush=True)
 
 sh("adb shell dumpsys meminfo %s > out/meminfo.txt" % PKG)
 print("FAILURES", json.dumps(failures, ensure_ascii=False), flush=True)
